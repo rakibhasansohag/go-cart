@@ -7,6 +7,7 @@ import {
 	emailOutboxBatchSize,
 	emailOutboxMaxAttempts,
 } from './config';
+import { isPlaceholderRecipient } from './recipient-policy';
 import { renderOutboxEmail } from './render-email';
 import { sendSmtpEmail } from './smtp';
 
@@ -155,6 +156,30 @@ async function claimOutboxJob(id: string) {
 	return job;
 }
 
+const PLACEHOLDER_SKIP_REASON =
+	'Skipped: demo or placeholder recipient address cannot receive mail.';
+
+async function cancelPlaceholderJob(
+	job: { id: string; sourceEventId: string; recipientId: string; attemptCount: number },
+	recipientEmail: string,
+): Promise<DispatchResult> {
+	const cancelled = await db.emailOutbox.updateMany({
+		where: { id: job.id, status: EmailOutboxStatus.PROCESSING },
+		data: {
+			status: EmailOutboxStatus.CANCELLED,
+			lastError: PLACEHOLDER_SKIP_REASON,
+			recipientEmail,
+		},
+	});
+	if (cancelled.count === 1 && deliveryAuditClient()) {
+		await deliveryAuditClient()!.updateMany({
+			where: { sourceEventId: job.sourceEventId, recipientId: job.recipientId, channel: 'EMAIL', attemptNumber: job.attemptCount, status: 'PROCESSING' },
+			data: { status: 'SKIPPED', finishedAt: new Date(), error: PLACEHOLDER_SKIP_REASON },
+		});
+	}
+	return { id: job.id, status: 'skipped' };
+}
+
 export async function dispatchEmailOutboxJob(
 	id: string,
 ): Promise<DispatchResult> {
@@ -165,6 +190,9 @@ export async function dispatchEmailOutboxJob(
 
 	try {
 		const recipientEmail = await resolveOutboxRecipient(job);
+		if (isPlaceholderRecipient(recipientEmail)) {
+			return await cancelPlaceholderJob(job, recipientEmail);
+		}
 		const rendered = await renderOutboxEmail({
 			templateKey: job.templateKey,
 			payload: job.payload,
