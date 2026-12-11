@@ -90,6 +90,23 @@ describe('email outbox dispatcher', () => {
 		);
 	});
 
+	it('cancels jobs for demo or placeholder recipients without sending', async () => {
+		updateManyMock.mockResolvedValueOnce({ count: 1 });
+		findUniqueMock.mockResolvedValue({ ...job, recipientEmail: 'user@email.com' });
+		updateManyMock.mockResolvedValueOnce({ count: 1 });
+
+		await expect(dispatchEmailOutboxJob(job.id)).resolves.toEqual({
+			id: job.id,
+			status: 'skipped',
+		});
+		expect(sendSmtpEmailMock).not.toHaveBeenCalled();
+		expect(updateManyMock).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				data: expect.objectContaining({ status: 'CANCELLED' }),
+			}),
+		);
+	});
+
 	it('skips a job already claimed by another worker', async () => {
 		updateManyMock.mockResolvedValueOnce({ count: 0 });
 
